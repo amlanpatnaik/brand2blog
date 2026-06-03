@@ -43,16 +43,29 @@ The **architect phase** uses live Tavily web search (if configured) to pull real
 
 ## Quick Start
 
+### Option A — One command (recommended)
 ```bash
+cp backend/.env.example backend/.env   # add your API keys first
+./start.sh
+```
+Opens frontend at `http://localhost:8501`, backend at `http://localhost:8000`.
+
+### Option B — Manual
+```bash
+# Terminal 1 — Backend
 cd backend
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env  # add your API keys
+cp .env.example .env   # add API keys
 python app/main.py
+
+# Terminal 2 — Frontend
+cd frontend
+pip install -r requirements.txt
+streamlit run app.py
 ```
 
-API available at `http://localhost:8000`  
-Docs at `http://localhost:8000/docs`
+API docs at `http://localhost:8000/docs`
 
 ## API Endpoints
 
@@ -107,4 +120,11 @@ backend/
 
 ## Frontend
 
-Compatible with the [brand-to-blog-bolt](https://github.com/amlanpatnaik/brand-to-blog-bolt) frontend. Point `NEXT_PUBLIC_API_URL` at this backend.
+Streamlit app at `frontend/app.py`:
+- Sidebar: LLM provider selector, API key input, backend health check
+- Phase 1: URL input → brand overview, keywords, blog intelligence (tabbed)
+- Phase 2: 10 expandable idea cards with keyword/ranking details, one-click selection
+- Phase 3: Article display with quality score bar, rewrite count, download button
+- Tabs: Article (markdown) · SEO Details · FAQ · Image Prompts & Schema
+
+Also compatible with the [brand-to-blog-bolt](https://github.com/amlanpatnaik/brand-to-blog-bolt) Next.js frontend.
