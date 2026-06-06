@@ -1,4 +1,5 @@
-from typing import TypedDict, Optional, List
+import operator
+from typing import Annotated, TypedDict, Optional, List
 
 
 class AgentState(TypedDict):
@@ -14,6 +15,8 @@ class AgentState(TypedDict):
     quality_issues: List[str]
     retry_count: int
     # LLM-as-a-judge fields
-    judge_verdict: Optional[dict]   # JudgeVerdict.model_dump()
-    judge_passed: bool              # True when all dimensions >= 70
-    drift_indicators: List[str]     # actionable corrections fed back to writer
+    judge_verdict: Optional[dict]
+    judge_passed: bool
+    drift_indicators: List[str]
+    # Trajectory guardrail — operator.add reducer auto-appends each node's stamp
+    execution_trace: Annotated[List[str], operator.add]

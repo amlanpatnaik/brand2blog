@@ -50,6 +50,9 @@ _DEFAULTS = {
     "agent_judge_verdict": None,
     "agent_judge_passed": True,
     "agent_drift_indicators": [],
+    "agent_execution_trace": [],
+    "agent_trajectory_valid": True,
+    "agent_loop_cycles": 0,
 }
 for k, v in _DEFAULTS.items():
     if k not in st.session_state:
@@ -70,6 +73,9 @@ def reset_from(phase: int):
     st.session_state.agent_judge_verdict = None
     st.session_state.agent_judge_passed = True
     st.session_state.agent_drift_indicators = []
+    st.session_state.agent_execution_trace = []
+    st.session_state.agent_trajectory_valid = True
+    st.session_state.agent_loop_cycles = 0
 
 
 def post(backend_url: str, path: str, payload: dict, timeout: int = 180) -> dict:
@@ -214,12 +220,28 @@ def auto_mode_dialog():
                     st.session_state.agent_judge_verdict = data.get("judge_verdict")
                     st.session_state.agent_judge_passed = data.get("judge_passed", True)
                     st.session_state.agent_drift_indicators = data.get("drift_indicators", [])
+                    st.session_state.agent_execution_trace = data.get("execution_trace", [])
+                    st.session_state.agent_trajectory_valid = data.get("trajectory_valid", True)
+                    st.session_state.agent_loop_cycles = data.get("loop_cycles", 0)
                     st.session_state.agent_run = True
                     st.rerun()
                 else:
                     st.error(f"Agent failed: {data.get('error')}")
             except httpx.HTTPStatusError as e:
-                st.error(f"HTTP {e.response.status_code}: {e.response.text}")
+                if e.response.status_code == 422:
+                    try:
+                        detail = e.response.json().get("detail", {})
+                    except Exception:
+                        detail = {}
+                    if isinstance(detail, dict) and detail.get("error") == "trajectory_violation":
+                        st.error("🛡️ **Trajectory guardrail fired — article blocked**")
+                        st.write(f"**Execution trace:** `{'` → `'.join(detail.get('execution_trace', []))}`")
+                        for v in detail.get("violations", []):
+                            st.warning(f"**{v['rule']}**: {v['detail']}")
+                    else:
+                        st.error(f"HTTP 422: {e.response.text}")
+                else:
+                    st.error(f"HTTP {e.response.status_code}: {e.response.text}")
             except Exception as e:
                 st.error(str(e))
 
@@ -498,8 +520,8 @@ if st.session_state.selected_idea:
 
         st.divider()
 
-        t_article, t_seo, t_faq, t_assets, t_judge = st.tabs([
-            "📄 Article", "🔍 SEO Details", "❓ FAQ", "🖼️ Assets & Schema", "🧑‍⚖️ Judge"
+        t_article, t_seo, t_faq, t_assets, t_guard = st.tabs([
+            "📄 Article", "🔍 SEO Details", "❓ FAQ", "🖼️ Assets & Schema", "🛡️ Guardrails"
         ])
 
         with t_article:
@@ -558,55 +580,97 @@ if st.session_state.selected_idea:
             for schema in article.get("schema_suggestions", []):
                 st.write(f"• {schema}")
 
-        with t_judge:
-            verdict = st.session_state.get("agent_judge_verdict")
-            if not verdict:
+        with t_guard:
+            is_agent = st.session_state.agent_run
+
+            if not is_agent:
                 st.info(
-                    "🧑‍⚖️ The LLM judge only runs in **Auto Mode**. "
-                    "Use ⚡ Auto Mode to get goal-drift evaluation alongside quality scoring."
+                    "🛡️ Guardrails only run in **Auto Mode**. "
+                    "Use ⚡ Auto Mode to get trajectory enforcement and goal-drift evaluation."
                 )
             else:
-                passed = st.session_state.agent_judge_passed
-                overall = verdict.get("overall_score", 0)
-                dims = verdict.get("dimensions", {})
-                indicators = st.session_state.agent_drift_indicators
+                # ── Section 1: Trajectory guardrail ───────────────────────
+                st.markdown("#### 🛡️ Trajectory Guardrail")
+                st.caption(
+                    "Verifies every mandatory node ran in the correct order and left "
+                    "its expected state keys populated. A violation would have blocked "
+                    "this response with HTTP 422 — the article you see passed."
+                )
 
-                # Verdict banner
-                if passed:
-                    st.success(f"**Judge: ALIGNED** — overall score {overall} / 100")
-                else:
-                    st.error(f"**Judge: GOAL DRIFT DETECTED** — overall score {overall} / 100")
+                trace = st.session_state.agent_execution_trace
+                loop_cycles = st.session_state.agent_loop_cycles
 
-                st.progress(overall / 100, text=f"Overall alignment: {overall}%")
+                if trace:
+                    # Colour-coded trace pills
+                    NODE_COLOURS = {
+                        "extract":     "#1a73e8",
+                        "architect":   "#00695c",
+                        "select_best": "#6a1b9a",
+                        "write":       "#e65100",
+                        "judge":       "#ad1457",
+                        "score":       "#1e8c4e",
+                    }
+                    pills = " → ".join(
+                        f'<span style="background:{NODE_COLOURS.get(n,"#607d8b")};'
+                        f'color:white;padding:2px 9px;border-radius:4px;'
+                        f'font-size:0.78rem;font-weight:600">{n}</span>'
+                        for n in trace
+                    )
+                    st.markdown(pills, unsafe_allow_html=True)
+                    st.caption(
+                        f"{len(trace)} node executions · "
+                        f"{loop_cycles} write→judge→score cycle(s)"
+                    )
+
+                st.success("✓ Trajectory valid — all nodes ran in expected order with complete state")
                 st.divider()
 
-                # Dimension scores
-                st.write("**Alignment by dimension** (≥ 70 = pass):")
-                d1, d2, d3, d4 = st.columns(4)
-                dim_map = [
-                    (d1, "Brand Alignment",   "brand_alignment"),
-                    (d2, "Topic Relevance",   "topic_relevance"),
-                    (d3, "Audience Fit",      "audience_fit"),
-                    (d4, "Tone Consistency",  "tone_consistency"),
-                ]
-                for col, label, key in dim_map:
-                    val = dims.get(key, 0)
-                    delta = "pass" if val >= 70 else "drift"
-                    col.metric(label, f"{val} / 100", delta=delta,
-                               delta_color="normal" if val >= 70 else "inverse")
+                # ── Section 2: LLM-as-a-judge (goal drift) ────────────────
+                st.markdown("#### 🧑‍⚖️ LLM-as-a-Judge — Goal Drift Evaluation")
+                st.caption(
+                    "A separate LLM call after every write pass evaluates brand alignment "
+                    "on four dimensions. Drift triggers a rewrite with correction feedback."
+                )
 
-                st.divider()
+                verdict = st.session_state.get("agent_judge_verdict")
+                if verdict:
+                    passed = st.session_state.agent_judge_passed
+                    overall = verdict.get("overall_score", 0)
+                    dims = verdict.get("dimensions", {})
+                    indicators = st.session_state.agent_drift_indicators
 
-                # Drift indicators
-                if indicators:
-                    st.write(f"**Drift indicators ({len(indicators)}) — fed back to writer on rewrite:**")
-                    for ind in indicators:
-                        st.warning(f"• {ind}")
-                else:
-                    st.success("No drift indicators — article is fully aligned with brand goals.")
+                    if passed:
+                        st.success(f"**ALIGNED** — overall alignment score {overall} / 100")
+                    else:
+                        st.error(f"**GOAL DRIFT DETECTED** — overall score {overall} / 100")
 
-                # Reasoning (chain-of-thought)
-                reasoning = verdict.get("reasoning", "")
-                if reasoning:
-                    with st.expander("View judge reasoning (chain-of-thought)"):
-                        st.write(reasoning)
+                    st.progress(overall / 100, text=f"Overall alignment: {overall}%")
+                    st.write("")
+
+                    st.write("**Alignment by dimension** (≥ 70 passes):")
+                    d1, d2, d3, d4 = st.columns(4)
+                    dim_map = [
+                        (d1, "Brand Alignment",  "brand_alignment"),
+                        (d2, "Topic Relevance",  "topic_relevance"),
+                        (d3, "Audience Fit",     "audience_fit"),
+                        (d4, "Tone Consistency", "tone_consistency"),
+                    ]
+                    for col, label, key in dim_map:
+                        val = dims.get(key, 0)
+                        col.metric(label, f"{val} / 100",
+                                   delta="pass" if val >= 70 else "drift",
+                                   delta_color="normal" if val >= 70 else "inverse")
+
+                    if indicators:
+                        st.divider()
+                        st.write(f"**{len(indicators)} drift indicator(s) — fed back to writer on rewrite:**")
+                        for ind in indicators:
+                            st.warning(f"• {ind}")
+                    else:
+                        st.divider()
+                        st.success("No drift indicators — article is fully aligned with brand goals.")
+
+                    reasoning = verdict.get("reasoning", "")
+                    if reasoning:
+                        with st.expander("View judge chain-of-thought reasoning"):
+                            st.write(reasoning)

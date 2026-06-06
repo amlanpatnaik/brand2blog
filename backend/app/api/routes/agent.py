@@ -4,6 +4,7 @@ from app.schemas.writer import GeneratedBlog, SEOAEOScore
 from app.core.security import validate_url
 from app.graph.agent_graph import agent_graph
 from app.graph.agent_state import AgentState
+from app.graph.trajectory_guard import validate_trajectory
 
 router = APIRouter()
 
@@ -12,8 +13,12 @@ router = APIRouter()
 async def run_agent(request: AgentRequest):
     """
     Fully autonomous pipeline: URL → extract → 10 ideas → pick best →
-    write → judge (LLM-as-a-judge goal drift) → score → quality loop.
-    Returns all intermediate outputs and the judge verdict for display in the UI.
+    write → judge → score → quality loop.
+
+    A trajectory guardrail runs after the graph completes. If the pipeline
+    skipped any mandatory node, ran nodes out of order, or left expected state
+    keys empty, this endpoint returns HTTP 422 with a full violation report.
+    No article is returned on a trajectory violation.
     """
     try:
         validate_url(request.url)
@@ -33,9 +38,26 @@ async def run_agent(request: AgentRequest):
             "judge_verdict": None,
             "judge_passed": True,
             "drift_indicators": [],
+            "execution_trace": [],
         }
 
         final_state = await agent_graph.ainvoke(initial_state)
+
+        # ── Trajectory guardrail — hard boundary ──────────────────────────────
+        trajectory = validate_trajectory(final_state)
+        if not trajectory.valid:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "trajectory_violation",
+                    "message": (
+                        "Agent did not follow the expected execution sequence. "
+                        "No article is returned when the pipeline trajectory is violated."
+                    ),
+                    "execution_trace": trajectory.execution_trace,
+                    "violations": [v.model_dump() for v in trajectory.violations],
+                },
+            )
 
         article = GeneratedBlog(**final_state["article"])
         score = final_state["quality_score"]
@@ -56,6 +78,9 @@ async def run_agent(request: AgentRequest):
             judge_verdict=final_state.get("judge_verdict"),
             judge_passed=final_state.get("judge_passed", True),
             drift_indicators=final_state.get("drift_indicators", []),
+            execution_trace=final_state.get("execution_trace", []),
+            trajectory_valid=True,
+            loop_cycles=trajectory.loop_cycles,
         )
     except HTTPException:
         raise
