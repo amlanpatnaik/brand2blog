@@ -13,3 +13,7 @@ class AgentState(TypedDict):
     quality_score: int
     quality_issues: List[str]
     retry_count: int
+    # LLM-as-a-judge fields
+    judge_verdict: Optional[dict]   # JudgeVerdict.model_dump()
+    judge_passed: bool              # True when all dimensions >= 70
+    drift_indicators: List[str]     # actionable corrections fed back to writer

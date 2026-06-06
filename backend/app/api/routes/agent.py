@@ -11,8 +11,9 @@ router = APIRouter()
 @router.post("/agent", response_model=AgentResponse)
 async def run_agent(request: AgentRequest):
     """
-    Fully autonomous pipeline: URL → extract → 10 ideas → pick best → write → quality loop.
-    Returns the complete result including intermediate outputs for display in the UI.
+    Fully autonomous pipeline: URL → extract → 10 ideas → pick best →
+    write → judge (LLM-as-a-judge goal drift) → score → quality loop.
+    Returns all intermediate outputs and the judge verdict for display in the UI.
     """
     try:
         validate_url(request.url)
@@ -29,6 +30,9 @@ async def run_agent(request: AgentRequest):
             "quality_score": 0,
             "quality_issues": [],
             "retry_count": 0,
+            "judge_verdict": None,
+            "judge_passed": True,
+            "drift_indicators": [],
         }
 
         final_state = await agent_graph.ainvoke(initial_state)
@@ -49,6 +53,9 @@ async def run_agent(request: AgentRequest):
             rewrite_count=rewrite_count,
             quality_issues=issues,
             selection_reason=final_state.get("selection_reason", ""),
+            judge_verdict=final_state.get("judge_verdict"),
+            judge_passed=final_state.get("judge_passed", True),
+            drift_indicators=final_state.get("drift_indicators", []),
         )
     except HTTPException:
         raise

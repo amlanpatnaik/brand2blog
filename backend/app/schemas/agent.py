@@ -17,4 +17,7 @@ class AgentResponse(BaseModel):
     rewrite_count: int = 0
     quality_issues: List[str] = []
     selection_reason: str = ""
+    judge_verdict: Optional[dict] = None   # JudgeVerdict model dump
+    judge_passed: bool = True
+    drift_indicators: List[str] = []
     error: Optional[str] = None

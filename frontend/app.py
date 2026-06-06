@@ -47,6 +47,9 @@ _DEFAULTS = {
     "article_result": None,
     "agent_selection_reason": "",
     "agent_run": False,
+    "agent_judge_verdict": None,
+    "agent_judge_passed": True,
+    "agent_drift_indicators": [],
 }
 for k, v in _DEFAULTS.items():
     if k not in st.session_state:
@@ -64,6 +67,9 @@ def reset_from(phase: int):
         st.session_state.article_result = None
     st.session_state.agent_selection_reason = ""
     st.session_state.agent_run = False
+    st.session_state.agent_judge_verdict = None
+    st.session_state.agent_judge_passed = True
+    st.session_state.agent_drift_indicators = []
 
 
 def post(backend_url: str, path: str, payload: dict, timeout: int = 180) -> dict:
@@ -205,6 +211,9 @@ def auto_mode_dialog():
                         "quality_issues": data["quality_issues"],
                     }
                     st.session_state.agent_selection_reason = data.get("selection_reason", "")
+                    st.session_state.agent_judge_verdict = data.get("judge_verdict")
+                    st.session_state.agent_judge_passed = data.get("judge_passed", True)
+                    st.session_state.agent_drift_indicators = data.get("drift_indicators", [])
                     st.session_state.agent_run = True
                     st.rerun()
                 else:
@@ -489,8 +498,8 @@ if st.session_state.selected_idea:
 
         st.divider()
 
-        t_article, t_seo, t_faq, t_assets = st.tabs([
-            "📄 Article", "🔍 SEO Details", "❓ FAQ", "🖼️ Assets & Schema"
+        t_article, t_seo, t_faq, t_assets, t_judge = st.tabs([
+            "📄 Article", "🔍 SEO Details", "❓ FAQ", "🖼️ Assets & Schema", "🧑‍⚖️ Judge"
         ])
 
         with t_article:
@@ -548,3 +557,56 @@ if st.session_state.selected_idea:
             st.write("**Schema Markup Suggestions:**")
             for schema in article.get("schema_suggestions", []):
                 st.write(f"• {schema}")
+
+        with t_judge:
+            verdict = st.session_state.get("agent_judge_verdict")
+            if not verdict:
+                st.info(
+                    "🧑‍⚖️ The LLM judge only runs in **Auto Mode**. "
+                    "Use ⚡ Auto Mode to get goal-drift evaluation alongside quality scoring."
+                )
+            else:
+                passed = st.session_state.agent_judge_passed
+                overall = verdict.get("overall_score", 0)
+                dims = verdict.get("dimensions", {})
+                indicators = st.session_state.agent_drift_indicators
+
+                # Verdict banner
+                if passed:
+                    st.success(f"**Judge: ALIGNED** — overall score {overall} / 100")
+                else:
+                    st.error(f"**Judge: GOAL DRIFT DETECTED** — overall score {overall} / 100")
+
+                st.progress(overall / 100, text=f"Overall alignment: {overall}%")
+                st.divider()
+
+                # Dimension scores
+                st.write("**Alignment by dimension** (≥ 70 = pass):")
+                d1, d2, d3, d4 = st.columns(4)
+                dim_map = [
+                    (d1, "Brand Alignment",   "brand_alignment"),
+                    (d2, "Topic Relevance",   "topic_relevance"),
+                    (d3, "Audience Fit",      "audience_fit"),
+                    (d4, "Tone Consistency",  "tone_consistency"),
+                ]
+                for col, label, key in dim_map:
+                    val = dims.get(key, 0)
+                    delta = "pass" if val >= 70 else "drift"
+                    col.metric(label, f"{val} / 100", delta=delta,
+                               delta_color="normal" if val >= 70 else "inverse")
+
+                st.divider()
+
+                # Drift indicators
+                if indicators:
+                    st.write(f"**Drift indicators ({len(indicators)}) — fed back to writer on rewrite:**")
+                    for ind in indicators:
+                        st.warning(f"• {ind}")
+                else:
+                    st.success("No drift indicators — article is fully aligned with brand goals.")
+
+                # Reasoning (chain-of-thought)
+                reasoning = verdict.get("reasoning", "")
+                if reasoning:
+                    with st.expander("View judge reasoning (chain-of-thought)"):
+                        st.write(reasoning)
