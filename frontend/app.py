@@ -26,6 +26,15 @@ st.markdown("""
 .step-done  { color: #1e8c4e; }
 .step-active { color: #1a73e8; font-weight: 600; }
 .step-idle  { color: #9aa0a6; }
+.agent-badge {
+    display: inline-block;
+    background: #f0e6ff;
+    color: #6a1b9a;
+    border-radius: 4px;
+    padding: 2px 10px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -36,6 +45,8 @@ _DEFAULTS = {
     "competitor_search_used": False,
     "selected_idea": None,
     "article_result": None,
+    "agent_selection_reason": "",
+    "agent_run": False,
 }
 for k, v in _DEFAULTS.items():
     if k not in st.session_state:
@@ -43,7 +54,6 @@ for k, v in _DEFAULTS.items():
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def reset_from(phase: int):
-    """Clear session state from a given phase onwards."""
     if phase <= 1:
         st.session_state.extractor_output = None
     if phase <= 2:
@@ -52,6 +62,8 @@ def reset_from(phase: int):
     if phase <= 3:
         st.session_state.selected_idea = None
         st.session_state.article_result = None
+    st.session_state.agent_selection_reason = ""
+    st.session_state.agent_run = False
 
 
 def post(backend_url: str, path: str, payload: dict, timeout: int = 180) -> dict:
@@ -76,7 +88,6 @@ with st.sidebar:
 
     backend_url = st.text_input("Backend URL", value="http://localhost:8000")
 
-    # Health check
     try:
         h = httpx.get(f"{backend_url}/api/health", timeout=4).json()
         st.success(f"Backend ready · {h['default_provider']}/{h['default_model']}")
@@ -110,10 +121,112 @@ with st.sidebar:
         st.rerun()
 
 
-# ── Header + progress steps ───────────────────────────────────────────────────
-st.markdown("# Brand2Blog")
-st.caption("Transform any brand URL into a fully scored, SEO-optimised blog article.")
+# ── Auto Mode Dialog ──────────────────────────────────────────────────────────
+@st.dialog("⚡ Auto Mode — One URL, One Perfect Blog", width="large")
+def auto_mode_dialog():
+    st.markdown(
+        "The agent handles **everything** — no choices needed. "
+        "Just paste a URL and it extracts brand intelligence, generates 10 ideas, "
+        "picks the most timely & impactful one, writes the article, and quality-checks it."
+    )
 
+    c1, c2, c3, c4 = st.columns(4)
+    c1.markdown("**1** Extract brand")
+    c2.markdown("**2** Generate 10 ideas")
+    c3.markdown("**3** Pick best for *right now*")
+    c4.markdown("**4** Write & quality-check")
+
+    st.divider()
+
+    auto_url = st.text_input(
+        "Brand URL",
+        placeholder="https://yourbrand.com",
+        key="auto_url_input",
+    )
+
+    auto_llm = st.radio(
+        "LLM Provider",
+        ["app_default", "gemini_user", "openai_user"],
+        format_func=lambda x: {
+            "app_default": "App Default",
+            "gemini_user": "Gemini (my key)",
+            "openai_user": "OpenAI (my key)",
+        }[x],
+        key="auto_llm_mode",
+        horizontal=True,
+    )
+
+    auto_key = None
+    if auto_llm != "app_default":
+        auto_key = st.text_input(
+            "API Key", type="password", placeholder="Paste your key", key="auto_api_key"
+        )
+
+    st.divider()
+
+    col_btn, col_note = st.columns([1, 2])
+    run_clicked = col_btn.button(
+        "🚀 Run Agent",
+        type="primary",
+        disabled=not auto_url,
+        use_container_width=True,
+    )
+    col_note.caption(
+        "Takes 60–120 s — the agent thinks deeply across all four stages"
+    )
+
+    if run_clicked and auto_url:
+        reset_from(1)
+        with st.spinner(
+            "Agent running: Extract → 10 Ideas → Pick Best for Today → Write → Quality Check…"
+        ):
+            try:
+                data = post(
+                    backend_url,
+                    "/api/agent",
+                    {
+                        "url": auto_url,
+                        "llm_mode": auto_llm,
+                        "api_key": auto_key,
+                    },
+                    timeout=600,
+                )
+                if data["status"] == "success":
+                    # Populate all session state as if user went through the manual flow
+                    st.session_state.extractor_output = data["extractor_output"]
+                    st.session_state.architect_output = data["architect_output"]
+                    st.session_state.competitor_search_used = False
+                    st.session_state.selected_idea = data["selected_idea"]
+                    st.session_state.article_result = {
+                        "status": "success",
+                        "data": data["article"],
+                        "quality_score": data["quality_score"],
+                        "rewrite_count": data["rewrite_count"],
+                        "quality_issues": data["quality_issues"],
+                    }
+                    st.session_state.agent_selection_reason = data.get("selection_reason", "")
+                    st.session_state.agent_run = True
+                    st.rerun()
+                else:
+                    st.error(f"Agent failed: {data.get('error')}")
+            except httpx.HTTPStatusError as e:
+                st.error(f"HTTP {e.response.status_code}: {e.response.text}")
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Header ────────────────────────────────────────────────────────────────────
+col_title, col_auto = st.columns([5, 1])
+with col_title:
+    st.markdown("# Brand2Blog")
+    st.caption("Transform any brand URL into a fully scored, SEO-optimised blog article.")
+with col_auto:
+    st.write("")  # vertical alignment nudge
+    if st.button("⚡ Auto Mode", type="secondary", use_container_width=True,
+                 help="URL → Brand → Best Idea → Article — fully autonomous"):
+        auto_mode_dialog()
+
+# ── Progress steps ────────────────────────────────────────────────────────────
 current_phase = (
     3 if st.session_state.article_result
     else 2 if st.session_state.selected_idea
@@ -218,6 +331,13 @@ if st.session_state.extractor_output:
 if st.session_state.extractor_output:
     st.markdown('<p class="phase-header">Phase 2 — Generate Blog Ideas</p>', unsafe_allow_html=True)
 
+    if st.session_state.agent_run:
+        st.markdown(
+            '<span class="agent-badge">⚡ Auto Mode — 10 ideas generated by agent</span>',
+            unsafe_allow_html=True,
+        )
+        st.write("")
+
     kw_input = st.text_input(
         "Additional keywords (optional)",
         placeholder="e.g. soy candles, reading nook, self-care gifts",
@@ -225,24 +345,25 @@ if st.session_state.extractor_output:
     )
     user_keywords = [k.strip() for k in kw_input.split(",") if k.strip()]
 
-    if st.button("Generate 10 Blog Ideas →", type="primary"):
-        reset_from(2)
-        with st.spinner("Searching competitors and generating ideas…"):
-            try:
-                data = post(backend_url, "/api/architect", {
-                    "extractor_output": st.session_state.extractor_output,
-                    "user_keywords": user_keywords,
-                    "llm_mode": llm_mode,
-                    "api_key": api_key,
-                })
-                if data["status"] == "success":
-                    st.session_state.architect_output = data["data"]
-                    st.session_state.competitor_search_used = data.get("competitor_search_used", False)
-                    st.rerun()
-                else:
-                    st.error(f"Failed: {data.get('error')}")
-            except Exception as e:
-                st.error(str(e))
+    if not st.session_state.agent_run:
+        if st.button("Generate 10 Blog Ideas →", type="primary"):
+            reset_from(2)
+            with st.spinner("Searching competitors and generating ideas…"):
+                try:
+                    data = post(backend_url, "/api/architect", {
+                        "extractor_output": st.session_state.extractor_output,
+                        "user_keywords": user_keywords,
+                        "llm_mode": llm_mode,
+                        "api_key": api_key,
+                    })
+                    if data["status"] == "success":
+                        st.session_state.architect_output = data["data"]
+                        st.session_state.competitor_search_used = data.get("competitor_search_used", False)
+                        st.rerun()
+                    else:
+                        st.error(f"Failed: {data.get('error')}")
+                except Exception as e:
+                    st.error(str(e))
 
     if st.session_state.architect_output:
         ao = st.session_state.architect_output
@@ -251,20 +372,35 @@ if st.session_state.extractor_output:
             st.info("🔍 Live competitor web search was used to shape these ideas")
 
         st.write(f"**Strategy:** {ao.get('content_strategy_notes', '')}")
-        st.write("**Click an idea to expand it, then select it to write:**")
+
+        if st.session_state.agent_run:
+            selected_id = (st.session_state.selected_idea or {}).get("id", "")
+            st.write(
+                "**Ideas generated — agent auto-selected the best one. "
+                "You can expand any idea or pick a different one to write:**"
+            )
+        else:
+            selected_id = ""
+            st.write("**Click an idea to expand it, then select it to write:**")
 
         ideas = ao.get("blog_ideas", [])
         for idea in ideas:
             funnel = idea.get("funnel_stage", "")
             intent = idea.get("search_intent", "")
+            is_agent_pick = st.session_state.agent_run and idea.get("id") == selected_id
             tag_html = (
                 f'<span class="idea-tag">{funnel}</span>'
                 f'<span class="idea-tag">{intent}</span>'
             )
-            header = f"{idea['title']}  {tag_html}"
+            if is_agent_pick:
+                tag_html += ' <span class="agent-badge">⚡ Agent pick</span>'
 
-            with st.expander(idea["title"]):
+            with st.expander(idea["title"], expanded=is_agent_pick):
                 st.markdown(tag_html, unsafe_allow_html=True)
+
+                if is_agent_pick and st.session_state.agent_selection_reason:
+                    st.info(f"**Why agent picked this:** {st.session_state.agent_selection_reason}")
+
                 c1, c2 = st.columns(2)
                 with c1:
                     st.write(f"**Primary keyword:** `{idea.get('primary_keyword', '')}`")
@@ -278,10 +414,13 @@ if st.session_state.extractor_output:
                         st.write(f"  • {h}")
                     st.write(f"**CTA direction:** {idea.get('suggested_cta', '')}")
 
-                if st.button("Write this article →", key=f"sel_{idea['id']}", type="primary"):
-                    st.session_state.selected_idea = idea
-                    st.session_state.article_result = None
-                    st.rerun()
+                if not (is_agent_pick and st.session_state.article_result):
+                    if st.button("Write this article →", key=f"sel_{idea['id']}", type="primary"):
+                        st.session_state.selected_idea = idea
+                        st.session_state.article_result = None
+                        st.session_state.agent_run = False
+                        st.session_state.agent_selection_reason = ""
+                        st.rerun()
 
         st.divider()
 
@@ -292,6 +431,13 @@ if st.session_state.extractor_output:
 if st.session_state.selected_idea:
     idea = st.session_state.selected_idea
     st.markdown('<p class="phase-header">Phase 3 — Write Article</p>', unsafe_allow_html=True)
+
+    if st.session_state.agent_run:
+        st.markdown(
+            '<span class="agent-badge">⚡ Auto Mode — article written by agent</span>',
+            unsafe_allow_html=True,
+        )
+        st.write("")
 
     st.info(f"Writing: **{idea['title']}** · `{idea.get('primary_keyword', '')}`")
 
@@ -327,7 +473,6 @@ if st.session_state.selected_idea:
         rewrites = result.get("rewrite_count", 0)
         issues = result.get("quality_issues", [])
 
-        # Quality metrics
         m1, m2, m3, m4 = st.columns(4)
         score_delta = "✓ passed" if score >= 70 else "below threshold"
         m1.metric("Quality Score", f"{score} / 100", delta=score_delta)
@@ -335,7 +480,6 @@ if st.session_state.selected_idea:
         m3.metric("Provider", article.get("provider_used", "—"))
         m4.metric("Model", article.get("model_used", "—"))
 
-        # Score bar
         st.progress(score / 100, text=f"SEO/AEO quality: {score}%")
 
         if issues:
@@ -345,7 +489,6 @@ if st.session_state.selected_idea:
 
         st.divider()
 
-        # Article tabs
         t_article, t_seo, t_faq, t_assets = st.tabs([
             "📄 Article", "🔍 SEO Details", "❓ FAQ", "🖼️ Assets & Schema"
         ])
@@ -366,7 +509,6 @@ if st.session_state.selected_idea:
             with c1:
                 meta_title = article.get("meta_title", "")
                 st.write(f"**Meta Title** ({len(meta_title)} / 60 chars)")
-                color = "normal" if len(meta_title) <= 60 else "inverse"
                 st.code(meta_title)
 
                 meta_desc = article.get("meta_description", "")
